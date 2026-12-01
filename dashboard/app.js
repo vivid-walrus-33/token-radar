@@ -8,7 +8,7 @@
   var DATA = window.RADAR;
   if (!DATA) return;
   var app = document.getElementById('board');
-  var state = { q: '', category: 'all', chain: 'all', minTvl: 0, tab: 'pre-token', sort: 'implied', dir: -1, selected: null };
+  var state = { q: '', category: 'all', chain: 'all', minTvl: 0, tab: 'pre-token', sort: 'implied', dir: -1, selected: null, watchOnly: false, sortMovers: false };
 
   var usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
   function fmtUsd(n) {
@@ -155,6 +155,7 @@
       if (state.category !== 'all' && r.category !== state.category) return false;
       if (state.chain !== 'all' && !(r.chains || []).some(function (c) { return c === state.chain; })) return false;
       if (state.minTvl && r.tvl_usd < state.minTvl) return false;
+      if (state.watchOnly && !r.watch) return false;
       if (!q) return true;
       var hay = [r.name, r.slug, r.category, (r.chains || []).join(' ')].join(' ').toLowerCase();
       return hay.indexOf(q) >= 0;
@@ -167,6 +168,7 @@
       if (key === 'name') { av = a.name.toLowerCase(); bv = b.name.toLowerCase(); }
       else if (key === 'tvl') { av = a.tvl_usd; bv = b.tvl_usd; }
       else if (key === 'growth') { av = a.change_7d === null ? -Infinity : a.change_7d; bv = b.change_7d === null ? -Infinity : b.change_7d; }
+      else if (key === 'movers') { av = a.momentum_score === undefined ? -Infinity : a.momentum_score; bv = b.momentum_score === undefined ? -Infinity : b.momentum_score; }
       else if (key === 'age') { av = a.age_days === null ? Infinity : a.age_days; bv = b.age_days === null ? Infinity : b.age_days; }
       else { av = a.implied_value_usd; bv = b.implied_value_usd; }
       if (av < bv) return -state.dir;
@@ -251,6 +253,8 @@
       el('div', { class: 'field' }, el('label', { for: 'chain', text: 'Chain' }), chn),
       el('div', { class: 'field' }, el('label', { for: 'minTvl', text: 'Minimum TVL' }), tvl),
       el('div', { class: 'field' }, el('span', { class: 'sub', text: 'Token status' }), el('div', { class: 'tabs' }, pre, live)),
+      el('div', { class: 'field' }, el('span', { class: 'sub', text: 'Watchlist only' }), el('button', { type: 'button', class: 'button', 'aria-pressed': state.watchOnly ? 'true' : 'false', text: state.watchOnly ? 'Watchlist only: on' : 'Watchlist only: off', onclick: function () { state.watchOnly = !state.watchOnly; writeHash(); render(); } })),
+      el('button', { class: 'button', type: 'button', text: 'Download CSV', onclick: function () { exportCsv(); } }),
       el('span', { class: 'count', text: state.tab === 'pre-token' ? rows().length + ' rows shown' : DATA.live.length + ' live-token protocols' })
     );
   }
@@ -287,7 +291,7 @@
         el('td', { class: 'num', text: String(r.rank) }),
         el('td', null, el('div', { class: 'name' },
           el('b', null, r.name, r.watch ? el('span', { class: 'watch', text: 'WATCHLIST' }) : null),
-          el('span', { class: 'sub', text: (r.category || 'Other') + ' on ' + (r.chains && r.chains.length ? r.chains.slice(0, 2).join(', ') : 'an unnamed chain') })
+          el('span', { class: 'sub', text: (r.category || 'Other') + ' on ' + (r.chains && r.chains.length ? r.chains.slice(0, 2).join(', ') : 'an unnamed chain') + ' · momentum ' + (r.momentum_score === undefined ? 'n/a' : r.momentum_score + '/100') + ' · ' + (r.risk_flag || 'low') + ' risk' })
         )),
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
         el('td', { class: 'num ' + growthClass, text: growth }),
@@ -419,6 +423,108 @@
     );
   }
 
+  // The fastest movers over seven days: a short list, strongest change first, each
+  // card opening the same detail drawer as a board row. The list comes from the
+  // model's own top-movers computation, so the page never re-derives it.
+  function moversPanel() {
+    var movers = DATA.movers || [];
+    if (movers.length === 0) return null;
+    var cards = movers.map(function (m) {
+      return el('button', { type: 'button', class: 'mover-card', onclick: function () { openDetail(m.slug); } },
+        el('span', { class: 'rank', text: 'BOARD RANK ' + m.rank }),
+        el('b', { text: m.name }),
+        el('span', { class: 'val ' + (m.change_7d !== null && m.change_7d >= 0 ? 'pos' : 'neg'), text: fmtPct(m.change_7d) + ' in 7 days' }),
+        el('span', { class: 'sub', text: (m.category || 'Other') + ' · ' + fmtUsd(m.tvl_usd) + ' TVL · momentum ' + m.momentum_score + '/100' })
+      );
+    });
+    return el('section', { class: 'panel movers', 'aria-label': 'Fastest movers over seven days' },
+      el('div', { class: 'panel-head' },
+        el('h2', { text: 'Top movers, last 7 days' }),
+        el('button', { class: 'button', type: 'button', text: 'Sort board by momentum', onclick: function () { state.sort = 'movers'; state.dir = -1; render(); } })
+      ),
+      el('p', { class: 'sub', text: 'The five pre-token protocols whose TVL grew fastest in the last seven days. A fast week is a signal, not a guarantee: check the risk flag on the row before farming it.' }),
+      el('div', { class: 'mover-grid' }, cards)
+    );
+  }
+
+  // The board by category: each category's rows, its share of the board, its median
+  // implied value and its leading protocol. The figures are the model's own
+  // category breakdown, computed from the same board the table shows.
+  function categoryPanel() {
+    var cats = DATA.categories || [];
+    if (cats.length === 0) return null;
+    var rows = cats.map(function (c) {
+      return el('div', { class: 'cat-row' },
+        el('div', { class: 'cat-name' }, el('b', { text: c.category }), el('span', { class: 'sub', text: c.rows + ' rows · ' + c.share_pct + '% of the board' })),
+        el('div', { class: 'bar wide', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(3, Math.round(c.share_pct)) + '%' })),
+        el('div', { class: 'cat-figs' },
+          el('span', null, 'Median implied ', el('b', { class: 'num', text: fmtUsd(c.median_implied_usd) })),
+          el('span', null, 'Total TVL ', el('b', { class: 'num', text: fmtUsd(c.total_tvl_usd) })),
+          el('span', null, 'Leader ', el('button', { type: 'button', class: 'linklike', text: c.top_name + ' (' + fmtUsd(c.top_implied_usd) + ')', onclick: function () { openDetail(c.top_slug); } }))
+        )
+      );
+    });
+    return el('section', { class: 'panel cats', 'aria-label': 'Board by category' },
+      el('div', { class: 'panel-head' }, el('h2', { text: 'Where the board sits, by category' })),
+      el('p', { class: 'sub', text: 'A category with many rows is not automatically a category to farm: the median implied value says how strong its typical protocol is, and the leader is the one to open first.' }),
+      el('div', { class: 'cat-list' }, rows)
+    );
+  }
+
+  // Methodology and assumptions, rendered from the model's own constants so the
+  // words on the page can never drift away from the arithmetic that scored the
+  // board. Everything here is a claim about this snapshot, not about the market.
+  function methodPanel() {
+    var m = DATA.model;
+    var items = [
+      'Snapshot only: every figure comes from the snapshot dated ' + DATA.as_of + '. Nothing is fetched live, and no price is predicted.',
+      'Implied value is a model, not a price: TVL times the category multiple, adjusted for seven-day growth, age with no token and chain reach.',
+      'The category multiple is the market talking: the median market-cap / TVL of live-token protocols in the category, shrunk toward the global median of x' + DATA.global_multiple.toFixed(3) + ' and clamped to [' + m.multiple_floor + ', ' + m.multiple_cap + '].',
+      'Growth is clamped to [' + m.growth_floor + '%, ' + m.growth_cap + '%] and weighted ' + m.growth_weight + ', so one wild week cannot set a ranking on its own.',
+      'Age is time since first listing, capped at ' + m.maturity_days + ' days; a protocol with no listing date is scored as ' + m.unknown_age_days + ' days old.',
+      'Momentum is a second signal, 0 to 100, from growth, TVL scale, age and chain reach. It never changes the implied-value order.',
+      'Risk is coarse on purpose: high means small and young or falling fast, watch means one of size, age or growth looks fragile, low means none of those. It is a prompt to look closer, not a verdict.',
+      'A protocol counts as pre-token only when the snapshot records no market cap, no CoinGecko id and no symbol for it. That is the record, not proof it has no token.',
+      'The farm plan is a starting point, not advice: eight steps, a suggested position size from the protocol\'s own TVL, and a hold window from its age. Check the protocol\'s own pages before moving funds.'
+    ];
+    return el('section', { class: 'panel method', 'aria-label': 'Methodology and assumptions' },
+      el('h2', { text: 'Methodology and assumptions' }),
+      el('ol', { class: 'method-list' }, items.map(function (t) { return el('li', null, t); }))
+    );
+  }
+
+  // One CSV cell: quote it when it carries a comma, a quote or a line break.
+  function csvCell(v) {
+    var s = v === null || v === undefined ? '' : String(v);
+    if (/[",\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  }
+
+  // The filtered, sorted board as a CSV download, so a reader can take the exact
+  // rows they are looking at into a spreadsheet. No network: the file is built
+  // in the page from the same data the table renders.
+  function exportCsv() {
+    var list = sortedRows(rows());
+    var head = ['rank', 'name', 'slug', 'category', 'chains', 'tvl_usd', 'change_7d', 'age_days', 'implied_value_usd', 'momentum_score', 'risk_flag', 'watchlist'];
+    var lines = [head.join(',')];
+    list.forEach(function (r) {
+      lines.push([
+        r.rank, r.name, r.slug, r.category || '', (r.chains || []).join(';'), r.tvl_usd,
+        r.change_7d === null ? '' : r.change_7d, r.age_days === null ? '' : r.age_days,
+        r.implied_value_usd, r.momentum_score === undefined ? '' : r.momentum_score,
+        r.risk_flag || '', r.watch ? 'yes' : 'no'
+      ].map(csvCell).join(','));
+    });
+    var blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'token-radar-board.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
+
   function render() {
     app.textContent = '';
     var shell = el('div', { class: 'shell' });
@@ -426,8 +532,9 @@
     shell.appendChild(lede());
     shell.appendChild(spotlight());
     shell.appendChild(controls());
+    if (state.tab === 'pre-token') { var mp = moversPanel(); if (mp) shell.appendChild(mp); var cp = categoryPanel(); if (cp) shell.appendChild(cp); }
     shell.appendChild(state.tab === 'pre-token' ? boardTable() : liveTable());
-    if (state.tab === 'pre-token') shell.appendChild(modelPanel());
+    if (state.tab === 'pre-token') { shell.appendChild(modelPanel()); shell.appendChild(methodPanel()); }
     shell.appendChild(footer());
     app.appendChild(shell);
     app.setAttribute('aria-busy', 'false');
