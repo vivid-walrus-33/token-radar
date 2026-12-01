@@ -115,6 +115,8 @@ export interface BoardRow {
   gecko_id: string | null;
   symbol: string | null;
   token_status: 'pre-token';
+  momentum_score: number;
+  risk_flag: 'low' | 'watch' | 'high';
   age_days: number | null;
   implied_value_usd: number;
   model: {
@@ -124,6 +126,8 @@ export interface BoardRow {
     growth_multiplier: number;
     maturity_multiplier: number;
     chain_multiplier: number;
+    momentum_score: number;
+    risk_flag: 'low' | 'watch' | 'high';
     age_days: number | null;
   };
   farm_steps: string[];
@@ -146,6 +150,8 @@ export interface RadarRow {
   growth_multiplier: number;
   maturity_multiplier: number;
   chain_multiplier: number;
+  momentum_score: number;
+  risk_flag: 'low' | 'watch' | 'high';
   watch: boolean;
 }
 
@@ -173,6 +179,8 @@ export interface RadarData {
   board_size: number;
   early_size: number;
   live_size: number;
+  categories: CategoryBreakdown[];
+  movers: TopMover[];
   rows: RadarRow[];
   live: LiveRow[];
 }
@@ -337,7 +345,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
 
   const scored = [...chosen.values()].map((p) => {
     const v = impliedValue(p, snapshot.as_of, model, multiples, global);
-    return { p, ...v };
+    const signal = momentumSignal(p, v.age);
+    return { p, ...v, signal };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -355,6 +364,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     token_status: 'pre-token',
     age_days: s.age,
     implied_value_usd: s.implied,
+    momentum_score: s.signal.score,
+    risk_flag: s.signal.risk,
     model: {
       category_multiple: round4(s.categoryMultiple),
       category_live_n: s.categoryLiveN,
@@ -362,6 +373,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       growth_multiplier: round4(s.growthMult),
       maturity_multiplier: round4(s.maturityMult),
       chain_multiplier: round4(s.chainMult),
+      momentum_score: s.signal.score,
+      risk_flag: s.signal.risk,
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
@@ -516,6 +529,8 @@ export function radarRow(row: BoardRow, watch: boolean): RadarRow {
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     chain_multiplier: row.model.chain_multiplier,
+    momentum_score: row.momentum_score,
+    risk_flag: row.risk_flag,
     watch,
   };
 }
@@ -539,6 +554,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     early_size: early,
     live_size: live.length,
     rows: board.map((r) => radarRow(r, snapshot.watchlist.includes(r.slug))),
+    categories: categoryBreakdown(board),
+    movers: topMovers(board, 5),
     live,
   };
   return { board, radar };
@@ -610,4 +627,143 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
 /** A compact data.js: the dashboard's whole dataset as one script, no fetch and no network. */
 export function dataScript(radar: RadarData): string {
   return `window.RADAR=${JSON.stringify(radar)};\n`;
+}
+
+/** The second scoring signal: a 0..100 momentum score and a risk flag for one protocol. */
+export interface MomentumSignal {
+  score: number;
+  risk: 'low' | 'watch' | 'high';
+}
+
+/** Growth's share of the momentum score: 0 at -50% in seven days, 40 at +100%. */
+function growthPoints(change7d: number | null): number {
+  const g = change7d === null || !Number.isFinite(change7d) ? 0 : Math.min(100, Math.max(-50, change7d));
+  return ((g + 50) / 150) * 40;
+}
+
+/** Scale's share of the momentum score: bigger TVL is steadier, so it earns more points. */
+function scalePoints(tvlUsd: number): number {
+  if (tvlUsd >= 1_000_000_000) return 25;
+  if (tvlUsd >= 100_000_000) return 20;
+  if (tvlUsd >= 10_000_000) return 14;
+  return 8;
+}
+
+/** Age's share of the momentum score: surviving longer with no token earns more points. */
+function agePoints(age: number | null): number {
+  if (age === null) return 10;
+  if (age >= 730) return 15;
+  if (age >= 365) return 12;
+  if (age >= 180) return 8;
+  return 5;
+}
+
+/** Reach's share of the momentum score: three points per extra chain, up to nine. */
+function reachPoints(chainCount: number): number {
+  return Math.min(9, Math.max(0, chainCount - 1) * 3);
+}
+
+/**
+ * The momentum score and risk flag for one protocol. The score is a second signal
+ * beside implied value: it rewards recent growth, scale, age and multi-chain reach,
+ * and it never moves the implied-value ranking itself. The flag is deliberately
+ * coarse — low, watch, high — so a reader treats it as a prompt to look closer,
+ * not as a verdict. A protocol is high risk only when it is small and young or
+ * falling fast; a protocol is on watch when any one of size, age or growth looks
+ * fragile; everything else is low.
+ */
+export function momentumSignal(protocol: SnapshotProtocol, age: number | null): MomentumSignal {
+  const score = Math.round(
+    Math.min(100, growthPoints(protocol.change_7d) + scalePoints(protocol.tvl_usd) + agePoints(age) + reachPoints(protocol.chains.length)),
+  );
+  const growth = protocol.change_7d === null || !Number.isFinite(protocol.change_7d) ? 0 : protocol.change_7d;
+  let risk: 'low' | 'watch' | 'high' = 'low';
+  if (protocol.tvl_usd < 10_000_000 && (growth < -10 || (age !== null && age < 90))) risk = 'high';
+  else if (growth < -20 || (age !== null && age < 180) || protocol.tvl_usd < 50_000_000) risk = 'watch';
+  return { score, risk };
+}
+
+/** One category's share of the board: how many rows, how much value, who leads it. */
+export interface CategoryBreakdown {
+  category: string;
+  rows: number;
+  share_pct: number;
+  median_implied_usd: number;
+  total_tvl_usd: number;
+  top_slug: string;
+  top_name: string;
+  top_implied_usd: number;
+}
+
+/** One of the board's fastest seven-day movers. */
+export interface TopMover {
+  rank: number;
+  slug: string;
+  name: string;
+  category: string | null;
+  change_7d: number | null;
+  tvl_usd: number;
+  implied_value_usd: number;
+  momentum_score: number;
+}
+
+/** The median of a list of implied values, or zero when the list is empty. */
+function medianImplied(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid]! : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
+}
+
+/**
+ * The board broken down by category, largest share first. Every figure is computed
+ * from the board itself, so the panel the dashboard renders always matches the
+ * rows the model scored: the share is the category's rows over the whole board,
+ * the median is the category's middle implied value, and the leader is the
+ * category's highest-ranked row.
+ */
+export function categoryBreakdown(board: BoardRow[]): CategoryBreakdown[] {
+  const groups = new Map<string, BoardRow[]>();
+  for (const row of board) {
+    const key = row.category ?? 'Other';
+    const list = groups.get(key) ?? [];
+    list.push(row);
+    groups.set(key, list);
+  }
+  const out: CategoryBreakdown[] = [];
+  for (const [category, rows] of groups) {
+    const leader = rows[0]!;
+    out.push({
+      category,
+      rows: rows.length,
+      share_pct: Math.round((rows.length / Math.max(1, board.length)) * 1000) / 10,
+      median_implied_usd: medianImplied(rows.map((r) => r.implied_value_usd)),
+      total_tvl_usd: rows.reduce((s, r) => s + r.tvl_usd, 0),
+      top_slug: leader.slug,
+      top_name: leader.name,
+      top_implied_usd: leader.implied_value_usd,
+    });
+  }
+  return out.sort((a, b) => b.rows - a.rows || b.median_implied_usd - a.median_implied_usd);
+}
+
+/**
+ * The board's fastest movers over seven days, strongest change first. Rows with no
+ * recorded change sit at the back, never at the front, and the list is capped so
+ * the dashboard's movers panel stays a short list, not a second board.
+ */
+export function topMovers(board: BoardRow[], count: number): TopMover[] {
+  return [...board]
+    .sort((a, b) => (b.change_7d ?? -Infinity) - (a.change_7d ?? -Infinity) || b.implied_value_usd - a.implied_value_usd)
+    .slice(0, Math.max(1, count))
+    .map((r) => ({
+      rank: r.rank,
+      slug: r.slug,
+      name: r.name,
+      category: r.category,
+      change_7d: r.change_7d,
+      tvl_usd: r.tvl_usd,
+      implied_value_usd: r.implied_value_usd,
+      momentum_score: r.momentum_score,
+    }));
 }
