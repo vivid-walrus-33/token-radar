@@ -202,3 +202,42 @@ tbody tr[data-selected="true"] { background: rgba(245, 185, 66, 0.1); }
 @media (max-width: 900px) {
   .mover-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* The verdict: why the top of the board leads it. The first card is the leader
+   and takes more room, because the story is about it. */
+.verdict { margin-top: var(--step-4); padding: var(--step-5); display: grid; gap: var(--step-3); }
+.verdict-grid { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: var(--step-3); }
+.verdict-card {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-panel);
+  padding: var(--step-4); display: grid; gap: var(--step-1); align-content: start;
+}
+.verdict-card.first { border-color: var(--accent); }
+.verdict-card .rank { font-family: var(--font-num); font-size: 12px; color: var(--accent); letter-spacing: 0.05em; }
+.verdict-card b { font-size: 17px; line-height: 1.25; }
+.verdict-card .val { font-family: var(--font-num); font-size: 17px; font-weight: 600; color: var(--teal); }
+.verdict-card .sub { color: var(--muted); font-size: 12px; }
+.verdict-figs { display: grid; grid-template-columns: 1fr 1fr; gap: var(--step-1) var(--step-3); color: var(--muted); font-size: 13px; }
+.verdict-figs b { color: var(--ink); font-size: 13px; }
+.totals { display: flex; flex-wrap: wrap; gap: var(--step-2) var(--step-5); border-top: 1px solid var(--border); padding-top: var(--step-3); color: var(--muted); font-size: 13px; }
+.totals b { color: var(--ink); }
+
+/* The detail drawer's comparables and risk notes. */
+.compare { margin: 0; padding-left: var(--step-5); display: grid; gap: var(--step-2); }
+.compare li::marker { color: var(--accent); font-family: var(--font-num); }
+.compare .sub { color: var(--muted); font-size: 12px; }
+.risk-list { margin: 0; padding-left: var(--step-5); display: grid; gap: var(--step-2); color: var(--muted); font-size: 14px; }
+.risk-list li::marker { color: var(--negative); font-family: var(--font-num); }
+
+/* Momentum in the board table: a number and a small risk chip beside it. */
+.mom { font-family: var(--font-num); font-variant-numeric: tabular-nums; white-space: nowrap; margin-right: var(--step-2); }
+.risk-chip { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-family: var(--font-num); letter-spacing: 0.03em; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+.risk-chip.low { color: var(--positive); border-color: var(--positive); }
+.risk-chip.watch { color: var(--accent); border-color: var(--accent); }
+.risk-chip.high { color: var(--negative); border-color: var(--negative); }
+@media (max-width: 1100px) {
+  .verdict-grid { grid-template-columns: 1fr 1fr; }
+  .verdict-card.first { grid-column: 1 / -1; }
+}
+@media (max-width: 900px) {
+  .verdict-grid { grid-template-columns: 1fr; }
+}

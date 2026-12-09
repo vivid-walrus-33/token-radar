@@ -222,6 +222,52 @@
     return el('section', { class: 'spot', 'aria-label': 'Top five protocols to farm first' }, cards);
   }
 
+  // The verdict: why the top of the board leads it, in the factors that put it
+  // there. The lead sentence is written from the rows themselves — the gap in
+  // dollars, and which factor makes it — so it can never drift from the board.
+  function verdictPanel() {
+    var v = DATA.verdict;
+    if (!v || !v.top3 || v.top3.length < 2) return null;
+    var first = v.top3[0];
+    var second = v.top3[1];
+    var gap = first.implied_value_usd - second.implied_value_usd;
+    var gapPct = second.implied_value_usd > 0 ? Math.round((gap / second.implied_value_usd) * 100) : 0;
+    var tvlRatio = second.tvl_usd > 0 ? (first.tvl_usd / second.tvl_usd).toFixed(1) : 'n/a';
+    var lead = first.name + ' leads ' + second.name + ' by ' + fmtUsd(gap) + ' (' + gapPct + '% more). Its TVL is ' + tvlRatio + 'x ' + second.name + "'s" +
+      (first.category_multiple === second.category_multiple
+        ? ' at the same ' + fmtMult(first.category_multiple) + ' category multiple, so size — not a friendlier multiple — is what puts it first.'
+        : ' at a ' + fmtMult(first.category_multiple) + ' multiple against ' + fmtMult(second.category_multiple) + ' for ' + second.name + ', so the category the market pays more for is part of the lead.');
+    var cards = v.top3.map(function (r) {
+      return el('div', { class: 'verdict-card' + (r.rank === 1 ? ' first' : '') },
+        el('span', { class: 'rank', text: 'RANK ' + r.rank }),
+        el('b', { text: r.name }),
+        el('span', { class: 'val', text: fmtUsd(r.implied_value_usd) + ' implied' }),
+        el('div', { class: 'verdict-figs' },
+          el('span', null, 'TVL ', el('b', { class: 'num', text: fmtUsd(r.tvl_usd) })),
+          el('span', null, 'Multiple ', el('b', { class: 'num', text: fmtMult(r.category_multiple) })),
+          el('span', null, '7d ', el('b', { class: 'num ' + (r.change_7d !== null && r.change_7d >= 0 ? 'pos' : 'neg'), text: fmtPct(r.change_7d) })),
+          el('span', null, 'Age ', el('b', { class: 'num', text: fmtAge(r.age_days) })),
+          el('span', null, 'Chains ', el('b', { class: 'num', text: String(r.chains_n) })),
+          el('span', null, 'Momentum ', el('b', { class: 'num', text: r.momentum_score + '/100' }))
+        ),
+        el('span', { class: 'sub', text: (r.category || 'Other') + ' · ' + r.risk_flag + ' risk' })
+      );
+    });
+    return el('section', { class: 'panel verdict', 'aria-label': 'Why the top of the board leads it' },
+      el('div', { class: 'panel-head' }, el('h2', { text: 'Why ' + first.name + ' leads the board' })),
+      el('p', { class: 'sub', text: lead }),
+      el('div', { class: 'verdict-grid' }, cards),
+      el('div', { class: 'totals' },
+        el('span', null, 'Whole board, implied ', el('b', { class: 'num', text: fmtUsd(v.total_implied_usd) })),
+        el('span', null, 'Top 10 share ', el('b', { class: 'num', text: v.top10_share_pct + '%' })),
+        el('span', null, 'Median implied ', el('b', { class: 'num', text: fmtUsd(v.median_implied_usd) })),
+        el('span', null, 'Watchlist median ', el('b', { class: 'num', text: fmtUsd(v.watchlist_median_usd) })),
+        el('span', null, 'Early-radar median ', el('b', { class: 'num', text: fmtUsd(v.early_median_usd) }))
+      ),
+      el('p', { class: 'sub', text: 'The top ten hold ' + v.top10_share_pct + '% of the board\u2019s implied value, and the watchlist median (' + fmtUsd(v.watchlist_median_usd) + ') sits well above the early radar\u2019s (' + fmtUsd(v.early_median_usd) + '): the floor is where the value is, but the early rows are where the next leaders come from.' })
+    );
+  }
+
   function controls() {
     var categories = Array.from(new Set(DATA.rows.map(function (r) { return r.category || 'Other'; }))).sort();
     var chains = Array.from(new Set(DATA.rows.reduce(function (acc, r) { return acc.concat(r.chains || []); }, []))).sort();
@@ -296,6 +342,7 @@
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
         el('td', { class: 'num ' + growthClass, text: growth }),
         el('td', { class: 'num', text: fmtAge(r.age_days) }),
+        el('td', { class: 'num' }, el('span', { class: 'mom', text: (r.momentum_score === undefined ? 'n/a' : r.momentum_score + '/100') }), el('span', { class: 'risk-chip ' + (r.risk_flag || 'low'), text: r.risk_flag || 'low' })),
         el('td', null, el('div', { class: 'implied' },
           el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(3, Math.round((r.implied_value_usd / max) * 100)) + '%' })),
           el('span', { class: 'num', text: fmtUsd(r.implied_value_usd) })
@@ -314,6 +361,7 @@
             sortHeader('tvl', 'TVL'),
             sortHeader('growth', '7d'),
             sortHeader('age', 'Age'),
+            sortHeader('movers', 'Momentum'),
             sortHeader('implied', 'Implied value'),
             el('th', { scope: 'col', text: 'Token' })
           )),
@@ -367,6 +415,29 @@
     );
   }
 
+  // The farm plan in one line: the position size, the hold window and the time
+  // it takes, all from the same derivation the steps use.
+  function farmSummary(p) {
+    var capital = capitalFor(p);
+    var hold = holdDaysFor(p.age_days);
+    return 'Position $' + capital + ' · hold at least ' + hold + ' days · about 30 minutes to set up, then about 10 minutes a week. The capital stays in the position; the only out-of-pocket cost is gas.';
+  }
+
+  // The risk flag, spelled out as the snapshot facts that set it. Each note is
+  // one checkable fact, so a reader can weigh it instead of taking a label.
+  function riskNotes(row) {
+    var notes = [];
+    if (row.change_7d !== null && row.change_7d < -5) notes.push('TVL fell ' + fmtPct(row.change_7d) + ' in the last seven days — the growth multiplier already cuts this row for it, but a falling week is the first thing to re-check.');
+    if (row.age_days !== null && row.age_days < 180) notes.push('Listed only ' + fmtAge(row.age_days) + ' ago, so the track record with no token is short and the maturity multiplier is near its floor.');
+    if (row.age_days === null) notes.push('No listing date is recorded, so the model scores its age as ' + DATA.model.unknown_age_days + ' days — the maturity figure is an assumption, not a fact.');
+    if (!row.chains || row.chains.length <= 1) notes.push('Runs on a single chain, so the farm has one surface and one point of failure.');
+    if (row.tvl_usd < DATA.floor_usd) notes.push('Below the $' + Math.round(DATA.floor_usd / 1e6) + 'M watchlist floor, so it is an early-radar pick: smaller, and the implied value leans more on the category multiple than on its own size.');
+    if (row.momentum_score !== undefined && row.momentum_score < 40) notes.push('Momentum ' + row.momentum_score + '/100 sits in the board\u2019s lower half — growth, scale, age and reach are all pulling in the same weak direction.');
+    if (row.change_7d === null) notes.push('No seven-day change is recorded, so the growth multiplier treats it as flat — neither rewarded nor punished.');
+    if (notes.length === 0) notes.push('No single flag stands out in the snapshot figures: the TVL is above the floor, the last week is not falling, and it has run for a while with no token. That is not safety — a token may still never come.');
+    return notes;
+  }
+
   var dialog = el('dialog', { class: 'detail', id: 'detail', 'aria-labelledby': 'detail-title' });
   dialog.addEventListener('close', function () { state.selected = null; writeHash(); });
 
@@ -402,12 +473,39 @@
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm plan' }),
+      el('p', { class: 'sub', text: farmSummary(row) }),
       el('ol', { class: 'steps' }, steps.map(function (s) {
         var at = s.indexOf(' Cost: ');
         var action = at >= 0 ? s.slice(0, at) : s;
         var tail = at >= 0 ? s.slice(at + 1) : '';
         return el('li', null, el('b', { text: action }), el('span', { class: 'cost', text: tail }));
       }))
+    ));
+    // Comparables: the nearest rows in the same category, and the live-token
+    // anchor the market itself sets for it. A row is only as interesting as
+    // the company it keeps.
+    var peers = DATA.rows.filter(function (r) { return r.slug !== row.slug && (r.category || 'Other') === (row.category || 'Other'); });
+    var anchor = DATA.verdict && DATA.verdict.anchors ? DATA.verdict.anchors[row.category || 'Other'] : null;
+    var peerLines = peers.slice(0, 2).map(function (p) {
+      return el('li', null,
+        el('button', { type: 'button', class: 'linklike', text: 'Rank ' + p.rank + ' · ' + p.name, onclick: function () { openDetail(p.slug); } }),
+        el('span', { class: 'sub', text: ' ' + fmtUsd(p.implied_value_usd) + ' implied · ' + fmtUsd(p.tvl_usd) + ' TVL · ' + fmtPct(p.change_7d) + ' 7d' })
+      );
+    });
+    dialog.appendChild(el('section', { class: 'detail-section' },
+      el('h3', { text: 'Comparables' }),
+      peers.length > 0
+        ? el('ul', { class: 'compare' }, peerLines)
+        : el('p', { class: 'sub', text: 'No other pre-token protocol in this category is on the board, so there is nothing in-category to compare it with.' }),
+      anchor
+        ? el('p', { class: 'sub', text: 'Live anchor in ' + (row.category || 'Other') + ': ' + anchor.name + ', ' + fmtUsd(anchor.mcap_usd) + ' market cap on ' + fmtUsd(anchor.tvl_usd) + ' TVL (' + anchor.ratio.toFixed(2) + 'x). That is the market\u2019s own ratio for this category, from ' + anchor.live_n + ' live protocol' + (anchor.live_n === 1 ? '' : 's') + ' — the model shrinks its multiple toward the global median instead of trusting one ratio, which is why this row\u2019s multiple is ' + fmtMult(row.category_multiple) + '.' })
+        : el('p', { class: 'sub', text: 'No live-token protocol in this category is in the snapshot, so there is no market anchor to check this row against.' })
+    ));
+    // What could be wrong: the risk flag, spelled out as the snapshot facts
+    // that set it, so a reader can check each one instead of taking a label.
+    dialog.appendChild(el('section', { class: 'detail-section' },
+      el('h3', { text: 'What could be wrong' }),
+      el('ul', { class: 'risk-list' }, riskNotes(row).map(function (t) { return el('li', null, t); }))
     ));
     if (typeof dialog.showModal === 'function') {
       if (!dialog.open) dialog.showModal();
@@ -531,6 +629,7 @@
     shell.appendChild(header());
     shell.appendChild(lede());
     shell.appendChild(spotlight());
+    var vp = verdictPanel(); if (vp) shell.appendChild(vp);
     shell.appendChild(controls());
     if (state.tab === 'pre-token') { var mp = moversPanel(); if (mp) shell.appendChild(mp); var cp = categoryPanel(); if (cp) shell.appendChild(cp); }
     shell.appendChild(state.tab === 'pre-token' ? boardTable() : liveTable());
