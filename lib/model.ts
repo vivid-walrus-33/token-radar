@@ -181,6 +181,7 @@ export interface RadarData {
   live_size: number;
   categories: CategoryBreakdown[];
   movers: TopMover[];
+  verdict: Verdict;
   rows: RadarRow[];
   live: LiveRow[];
 }
@@ -556,6 +557,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     rows: board.map((r) => radarRow(r, snapshot.watchlist.includes(r.slug))),
     categories: categoryBreakdown(board),
     movers: topMovers(board, 5),
+    verdict: buildVerdict(board, snapshot),
     live,
   };
   return { board, radar };
@@ -766,4 +768,104 @@ export function topMovers(board: BoardRow[], count: number): TopMover[] {
       implied_value_usd: r.implied_value_usd,
       momentum_score: r.momentum_score,
     }));
+}
+
+/** One of the top three rows, with every factor that put it there. */
+export interface VerdictRow {
+  rank: number;
+  slug: string;
+  name: string;
+  category: string | null;
+  tvl_usd: number;
+  change_7d: number | null;
+  age_days: number | null;
+  chains_n: number;
+  category_multiple: number;
+  growth_multiplier: number;
+  maturity_multiplier: number;
+  chain_multiplier: number;
+  implied_value_usd: number;
+  momentum_score: number;
+  risk_flag: 'low' | 'watch' | 'high';
+}
+
+/** The market's own anchor for a category: its largest live-token protocol by market cap. */
+export interface LiveAnchor {
+  name: string;
+  mcap_usd: number;
+  tvl_usd: number;
+  ratio: number;
+  live_n: number;
+}
+
+/**
+ * The verdict's numbers: what the whole board is worth, how much of it the top ten
+ * hold, and the market anchor behind each category. The anchors are the live-token
+ * protocols' own figures, never the model's: a category with one live protocol
+ * gives a noisy anchor, which is exactly why the model shrinks its multiple
+ * toward the global median instead of trusting that one ratio.
+ */
+export interface Verdict {
+  total_implied_usd: number;
+  top10_share_pct: number;
+  median_implied_usd: number;
+  watchlist_median_usd: number;
+  early_median_usd: number;
+  top3: VerdictRow[];
+  anchors: Record<string, LiveAnchor>;
+}
+
+/** The board's verdict, computed from the board and the snapshot's live protocols. */
+export function buildVerdict(board: BoardRow[], snapshot: Snapshot): Verdict {
+  const total = board.reduce((s, r) => s + r.implied_value_usd, 0);
+  const top10 = board.slice(0, 10).reduce((s, r) => s + r.implied_value_usd, 0);
+  const watch = board.filter((r) => snapshot.watchlist.includes(r.slug));
+  const early = board.filter((r) => !snapshot.watchlist.includes(r.slug));
+  // The largest live-token protocol in each category, by market cap, with the count
+  // of live protocols behind it: the anchor is only as solid as that count.
+  const best = new Map<string, SnapshotProtocol>();
+  const counts = new Map<string, number>();
+  for (const p of snapshot.protocols) {
+    if (p.mcap_usd === null || p.gecko_id === null || p.symbol === null) continue;
+    if (p.category === 'CEX' || p.tvl_usd <= 0 || p.mcap_usd <= 0) continue;
+    const key = p.category ?? 'Other';
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+    const cur = best.get(key);
+    if (cur === undefined || (p.mcap_usd ?? 0) > (cur.mcap_usd ?? 0)) best.set(key, p);
+  }
+  const anchors: Record<string, LiveAnchor> = {};
+  for (const [key, p] of best) {
+    anchors[key] = {
+      name: p.name,
+      mcap_usd: p.mcap_usd ?? 0,
+      tvl_usd: p.tvl_usd,
+      ratio: Math.round((p.mcap_usd! / p.tvl_usd) * 1000) / 1000,
+      live_n: counts.get(key) ?? 0,
+    };
+  }
+  return {
+    total_implied_usd: total,
+    top10_share_pct: total > 0 ? Math.round((top10 / total) * 1000) / 10 : 0,
+    median_implied_usd: medianImplied(board.map((r) => r.implied_value_usd)),
+    watchlist_median_usd: medianImplied(watch.map((r) => r.implied_value_usd)),
+    early_median_usd: medianImplied(early.map((r) => r.implied_value_usd)),
+    top3: board.slice(0, 3).map((r) => ({
+      rank: r.rank,
+      slug: r.slug,
+      name: r.name,
+      category: r.category,
+      tvl_usd: r.tvl_usd,
+      change_7d: r.change_7d,
+      age_days: r.age_days,
+      chains_n: r.chains.length,
+      category_multiple: r.model.category_multiple,
+      growth_multiplier: r.model.growth_multiplier,
+      maturity_multiplier: r.model.maturity_multiplier,
+      chain_multiplier: r.model.chain_multiplier,
+      implied_value_usd: r.implied_value_usd,
+      momentum_score: r.momentum_score,
+      risk_flag: r.risk_flag,
+    })),
+    anchors,
+  };
 }
